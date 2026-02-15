@@ -20,7 +20,7 @@ import sys
 from dataclasses import dataclass
 from typing import Iterable
 
-from playwright.sync_api import Locator, Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
+from playwright.sync_api import Frame, Locator, Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 DEFAULT_URL = "https://www.alditalk-kundenportal.de/portal/auth/uebersicht/"
 
@@ -89,22 +89,44 @@ def dismiss_cookie_banner(page: Page) -> None:
         button.click()
 
 
-def login(page: Page, cfg: Config) -> None:
-    page.goto(cfg.url, wait_until="domcontentloaded")
-    dismiss_cookie_banner(page)
+def all_contexts(page: Page) -> list[Page | Frame]:
+    return [page, *page.frames]
 
+
+def find_login_fields(root: Page | Frame) -> tuple[Locator | None, Locator | None]:
     user_candidates = [
-        page.get_by_label(re.compile(r"(Rufnummer|Benutzername|E-Mail|Telefon|Nutzer)", re.I)),
-        page.locator("input[type='tel']"),
-        page.locator("input[name*='user'], input[name*='login'], input[id*='user'], input[id*='login']"),
+        root.get_by_label(re.compile(r"(Rufnummer|Benutzername|E-Mail|Telefon|Nutzer|Kundennummer)", re.I)),
+        root.get_by_placeholder(re.compile(r"(Rufnummer|Benutzername|E-Mail|Telefon|Nutzer)", re.I)),
+        root.locator("input[type='tel']"),
+        root.locator("input[type='email']"),
+        root.locator("input[name*='user' i], input[name*='login' i], input[id*='user' i], input[id*='login' i]"),
+        root.locator("input[name*='msisdn' i], input[id*='msisdn' i], input[name*='rufnummer' i], input[id*='rufnummer' i]"),
     ]
     pass_candidates = [
-        page.get_by_label(re.compile(r"Passwort", re.I)),
-        page.locator("input[type='password']"),
+        root.get_by_label(re.compile(r"Passwort", re.I)),
+        root.get_by_placeholder(re.compile(r"Passwort", re.I)),
+        root.locator("input[type='password']"),
     ]
 
     user_input = first_visible(user_candidates)
     pass_input = first_visible(pass_candidates)
+    return user_input, pass_input
+
+
+def login(page: Page, cfg: Config) -> None:
+    page.goto(cfg.url, wait_until="domcontentloaded")
+    dismiss_cookie_banner(page)
+
+    user_input: Locator | None = None
+    pass_input: Locator | None = None
+    active_root: Page | Frame = page
+    for root in all_contexts(page):
+        user_candidate, pass_candidate = find_login_fields(root)
+        if user_candidate and pass_candidate:
+            user_input = user_candidate
+            pass_input = pass_candidate
+            active_root = root
+            break
 
     if not user_input or not pass_input:
         raise RuntimeError("Could not find login fields.")
@@ -114,16 +136,17 @@ def login(page: Page, cfg: Config) -> None:
 
     login_button = first_visible(
         [
-            page.get_by_role("button", name=re.compile(r"(Anmelden|Login|Einloggen)", re.I)),
-            page.locator("button[type='submit']"),
-            page.locator("input[type='submit']"),
+            active_root.get_by_role("button", name=re.compile(r"(Anmelden|Login|Einloggen|Weiter)", re.I)),
+            active_root.locator("button[type='submit']"),
+            active_root.locator("input[type='submit']"),
         ]
     )
 
-    if not login_button:
-        raise RuntimeError("Could not find login button.")
-
-    login_button.click()
+    if login_button:
+        login_button.click()
+    else:
+        # Some portals submit on Enter instead of exposing a button in the same frame.
+        pass_input.press("Enter")
     page.wait_for_load_state("networkidle")
 
 
